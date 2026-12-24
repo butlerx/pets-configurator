@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.3](https://github.com/butlerx/pets-configurator/compare/v0.7.2...v0.7.3) (2026-12-24)
+
+
+### Features
+
+* support Go and uv package provisioning ([d4ea508](https://github.com/butlerx/pets-configurator/commit/d4ea508c30c49bc5c064c27a3cb311d8b9871828))
+
 ## [0.7.2](https://github.com/butlerx/pets-configurator/compare/v0.7.1...v0.7.2) (2026-09-20)
 
 
