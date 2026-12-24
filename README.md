@@ -125,14 +125,14 @@ See [sample_pet](./sample_pet) for example configurations.
 
 ## Supported platforms
 
-| Platform        | Package managers |
-| --------------- | ---------------- |
-| Debian / Ubuntu | apt              |
-| RHEL / Fedora   | yum              |
-| Alpine          | apk              |
-| Arch Linux      | pacman, yay      |
-| macOS           | Homebrew         |
-| Cross-platform  | Cargo, pip, npm  |
+| Platform        | Package managers        |
+| --------------- | ----------------------- |
+| Debian / Ubuntu | apt                     |
+| RHEL / Fedora   | yum                     |
+| Alpine          | apk                     |
+| Arch Linux      | pacman, yay             |
+| macOS           | Homebrew                |
+| Cross-platform  | Cargo, pip, npm, Go, uv  |
 
 ## Configuration directives
 
@@ -175,6 +175,49 @@ while other valid configuration files continue to be processed.
 | `pre`      | Validation command. Must exit 0 for the file to be deployed. The source file path is appended as an argument.                                                                                                                                                 |
 | `post`     | Command to run after the file is deployed (e.g. restart a service).                                                                                                                                                                                           |
 | `when`     | Conditional directive. File is only applied when all conditions match. Supports `hostname:<name>` and `os:linux` / `os:macos`. Can be specified multiple times (AND logic).                                                                                   |
+
+### Cross-platform package managers
+
+Language-ecosystem package managers can be used on both Linux and macOS,
+independently of the default system package manager:
+
+| Prefix   | Install command            | Packages                  |
+| -------- | -------------------------- | ------------------------- |
+| `cargo:` | `cargo install`            | Rust CLI tools            |
+| `pip:`   | `pip install`              | Python packages           |
+| `npm:`   | `npm install --global`     | Global Node.js packages   |
+| `go:`    | `go install`               | Go command packages       |
+| `uv:`    | `uv tool install`          | Isolated Python CLI tools |
+
+For example:
+
+```text
+# pets: package=cargo:bat
+# pets: package=pip:pynvim
+# pets: package=npm:prettier
+# pets: package=go:github.com/junegunn/fzf@latest
+# pets: package=go:golang.org/x/tools/cmd/goimports@v0.30.0
+# pets: package=uv:ruff
+# pets: package=uv:llm==0.23
+```
+
+Pets runs `go install <package>@<version>` (defaulting to `@latest` when omitted)
+and `uv tool install <package>`, one tool at a time, without sudo. Go tools are
+checked in `GOBIN`, or the first `GOPATH` entry's `bin` directory, using their Go
+build metadata. uv tools are checked with `uv tool list`. Exact Go versions and
+uv `==` pins are compared to installed versions; unpinned tools are left alone
+once installed. `@latest` means install if missing, not upgrade on every sync.
+Remote resolution and build errors are reported by the installers, not by a
+separate package lookup during planning.
+
+Package-manager executables must be on `PATH`. Native `package` directives can
+provision the Go and uv toolchains before their tools are installed in the same
+run. Ensure tool installation directories are on your shell's `PATH`. To put
+Go tools in the same user-local directory as uv:
+
+```sh
+GOBIN="$HOME/.local/bin" pets sync
+```
 
 ### Sidecar files
 
@@ -236,6 +279,49 @@ backup cleanup:
 - `package_sets` currently supports npm. Pets runs `npm ci` when a lockfile is
   configured, otherwise `npm install`, and reruns only when the manifest or
   lockfile changes or `node_modules` is missing.
+- `python_environments` installs a Python version with uv and provisions a
+  dedicated virtual environment before file deployment and post-hooks.
+
+### Python environments
+
+Declare Python versions and packages in `.pets.toml` to provision dedicated
+virtual environments with uv:
+
+```toml
+version = 1
+
+[[python_environments]]
+path = "$XDG_DATA_HOME/my-app/python"
+python = "3.12"
+packages = ["requests==2.32.3"]
+default = true
+```
+
+Pets runs `uv python install 3.12 --default`, creates the virtual environment if
+missing, and installs its packages using `uv pip install --upgrade --python
+<environment>/bin/python`. `default` is optional and defaults to `false`; only
+one environment may select a default Python version.
+
+Paths may be absolute, relative to the repository, or start with `~/`.
+`$XDG_DATA_HOME/` uses that environment variable, falling back to
+`~/.local/share/` when unset or empty. Python versions must be `major.minor` or
+`major.minor.patch`. Packages may be names or exact `name==version` pins.
+
+A successful installation is recorded inside the virtual environment. Later
+syncs verify the Python version, installed packages, dependency consistency,
+and requested default Python before skipping it. Missing packages, changed
+pins, or a removed environment trigger reconciliation. Unpinned packages are
+upgraded when reconciliation runs, not checked for newer remote releases on
+every sync. Packages removed from the declaration are not uninstalled.
+
+Changing Python versions recreates a previously Pets-managed virtual
+environment, removing its contents. Pets refuses to clear an unmanaged
+environment with a different Python version, follow a symlinked environment,
+manage a non-virtualenv directory, or manage overlapping environment paths.
+Use a dedicated directory; do not store unrelated files inside it.
+
+Native package installs precede Go/uv tools and Python environments, and all
+finish before file post-hooks run.
 
 ### Conditional deployment
 

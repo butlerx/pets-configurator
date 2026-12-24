@@ -7,11 +7,7 @@ use crate::{
     actions::{self, Package, package_manager::PackageManager},
     pet_files::PetsFile,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    str::FromStr,
-    string::ToString,
-};
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -69,7 +65,10 @@ pub fn plan_actions(files: Vec<PetsFile>) -> Vec<actions::Action> {
                 .iter()
                 .filter(|pkg| match pkg.is_installed() {
                     Ok(b) => !b,
-                    Err(e) => !matches!(e, actions::ActionError::NoPackageManager),
+                    Err(e) => {
+                        matches!(pkg.package_manager, PackageManager::Go | PackageManager::Uv)
+                            || !matches!(e, actions::ActionError::NoPackageManager)
+                    }
                 })
                 .map(std::clone::Clone::clone)
         })
@@ -79,35 +78,49 @@ pub fn plan_actions(files: Vec<PetsFile>) -> Vec<actions::Action> {
     let trigger_actions = good_pets
         .iter()
         .flat_map(Into::<Vec<actions::Action>>::into);
-    if pkgs.is_empty() {
-        trigger_actions.collect()
-    } else {
-        let mut packages: HashMap<String, Vec<String>> = HashMap::new();
-        for pkg in pkgs {
-            packages
-                .entry(pkg.package_manager.to_string())
-                .or_default()
-                .push(pkg.name);
-        }
-        packages
-            .iter()
-            .map(|(pkg_manager, packages)| {
-                let pkg_manager = PackageManager::from_str(pkg_manager).unwrap();
-                let install_vec = pkg_manager.install_command();
+    plan_package_installations(pkgs)
+        .into_iter()
+        .chain(trigger_actions)
+        .collect()
+}
 
-                let packages_to_install = install_vec
+fn plan_package_installations(pkgs: HashSet<Package>) -> Vec<actions::Action> {
+    let mut packages: HashMap<PackageManager, Vec<String>> = HashMap::new();
+    for pkg in pkgs {
+        let name = if pkg.package_manager == PackageManager::Go && !pkg.name.contains('@') {
+            format!("{}@latest", pkg.name)
+        } else {
+            pkg.name
+        };
+        packages.entry(pkg.package_manager).or_default().push(name);
+    }
+
+    let mut packages: Vec<_> = packages.into_iter().collect();
+    packages.sort_by_key(|(manager, _)| matches!(manager, PackageManager::Go | PackageManager::Uv));
+    packages
+        .into_iter()
+        .flat_map(|(manager, packages)| {
+            // uv accepts one tool per install; versioned Go commands cannot batch
+            // packages from different modules or at different versions.
+            let batches = if matches!(manager, PackageManager::Go | PackageManager::Uv) {
+                packages.into_iter().map(|package| vec![package]).collect()
+            } else {
+                vec![packages]
+            };
+            batches.into_iter().map(move |packages| {
+                let args = manager
+                    .install_command()
                     .into_iter()
-                    .chain(packages.iter().map(ToString::to_string))
+                    .chain(packages)
                     .collect();
-                if pkg_manager.requires_sudo() {
-                    actions::Action::command_with_sudo(actions::Cause::Pkg, packages_to_install)
+                if manager.requires_sudo() {
+                    actions::Action::command_with_sudo(actions::Cause::Pkg, args)
                 } else {
-                    actions::Action::command(actions::Cause::Pkg, packages_to_install)
+                    actions::Action::command(actions::Cause::Pkg, args)
                 }
             })
-            .chain(trigger_actions)
-            .collect()
-    }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -126,6 +139,52 @@ mod tests {
         writeln!(file, "# pets: destfile={destfile}")?;
         writeln!(file, "body")?;
         PetsFile::from_path(&path, PackageManager::Cargo)
+    }
+
+    #[test]
+    fn installs_go_and_uv_tools_individually() {
+        let packages = [
+            "go:github.com/junegunn/fzf",
+            "go:golang.org/x/tools/cmd/goimports@v0.30.0",
+            "uv:ruff",
+            "uv:llm==0.23",
+            "uv:ruff",
+        ]
+        .into_iter()
+        .map(|spec| Package::new(spec, PackageManager::Apt))
+        .collect();
+        let actions = plan_package_installations(packages);
+        let commands: HashSet<_> = actions
+            .into_iter()
+            .map(|action| action.to_string())
+            .collect();
+        assert_eq!(commands.len(), 4);
+        for command in [
+            "go install github.com/junegunn/fzf@latest",
+            "go install golang.org/x/tools/cmd/goimports@v0.30.0",
+            "uv tool install ruff",
+            "uv tool install llm==0.23",
+        ] {
+            assert!(
+                commands.iter().any(|planned| planned.ends_with(command)),
+                "missing {command}: {commands:?}"
+            );
+        }
+        assert!(commands.iter().all(|command| !command.contains("sudo")));
+    }
+
+    #[test]
+    fn still_batches_native_packages() {
+        let packages = ["git", "curl"]
+            .into_iter()
+            .map(|spec| Package::new(spec, PackageManager::Apt))
+            .collect();
+        let actions = plan_package_installations(packages);
+        assert_eq!(actions.len(), 1);
+        let command = actions[0].to_string();
+        assert!(command.contains("sudo apt-get -y install"));
+        assert!(command.contains("git"));
+        assert!(command.contains("curl"));
     }
 
     #[test]

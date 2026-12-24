@@ -14,6 +14,8 @@ pub enum PackageManager {
     Homebrew,
     Pip,
     Npm,
+    Go,
+    Uv,
 }
 
 impl fmt::Display for PackageManager {
@@ -28,6 +30,8 @@ impl fmt::Display for PackageManager {
             PackageManager::Homebrew => "homebrew",
             PackageManager::Pip => "pip",
             PackageManager::Npm => "npm",
+            PackageManager::Go => "go",
+            PackageManager::Uv => "uv",
         };
         write!(f, "{pkg_manager}")
     }
@@ -47,6 +51,8 @@ impl str::FromStr for PackageManager {
             "homebrew" | "brew" => Ok(PackageManager::Homebrew),
             "pip" | "pip3" => Ok(PackageManager::Pip),
             "npm" => Ok(PackageManager::Npm),
+            "go" => Ok(PackageManager::Go),
+            "uv" => Ok(PackageManager::Uv),
             _ => Err(ParseError::InvalidPackageManager(s.to_string())),
         }
     }
@@ -81,6 +87,8 @@ impl PackageManager {
                 "install".to_string(),
                 "--global".to_string(),
             ],
+            PackageManager::Go => vec!["go".to_string(), "install".to_string()],
+            PackageManager::Uv => vec!["uv".to_string(), "tool".to_string(), "install".to_string()],
         }
     }
 
@@ -102,6 +110,8 @@ pub fn which() -> Result<PackageManager, ParseError> {
         ("pacman", vec!["--version"]),
         ("brew", vec!["--version"]),
         ("cargo", vec!["--version"]),
+        ("go", vec!["version"]),
+        ("uv", vec!["--version"]),
     ];
 
     for (cmd, args) in &commands {
@@ -116,6 +126,8 @@ pub fn which() -> Result<PackageManager, ParseError> {
                 "pacman" => return Ok(PackageManager::Pacman),
                 "cargo" => return Ok(PackageManager::Cargo),
                 "brew" => return Ok(PackageManager::Homebrew),
+                "go" => return Ok(PackageManager::Go),
+                "uv" => return Ok(PackageManager::Uv),
                 _ => {}
             }
         }
@@ -126,7 +138,12 @@ pub fn which() -> Result<PackageManager, ParseError> {
 
 #[cfg(target_os = "macos")]
 pub fn which() -> Result<PackageManager, ParseError> {
-    let commands = [("brew", vec!["--version"]), ("cargo", vec!["--version"])];
+    let commands = [
+        ("brew", vec!["--version"]),
+        ("cargo", vec!["--version"]),
+        ("go", vec!["version"]),
+        ("uv", vec!["--version"]),
+    ];
 
     for (cmd, args) in &commands {
         let output = Command::new(*cmd).args(args).output();
@@ -135,6 +152,8 @@ pub fn which() -> Result<PackageManager, ParseError> {
             match *cmd {
                 "brew" => return Ok(PackageManager::Homebrew),
                 "cargo" => return Ok(PackageManager::Cargo),
+                "go" => return Ok(PackageManager::Go),
+                "uv" => return Ok(PackageManager::Uv),
                 _ => {}
             }
         }
@@ -145,9 +164,14 @@ pub fn which() -> Result<PackageManager, ParseError> {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn which() -> Result<PackageManager, ParseError> {
-    // For unsupported platforms, try to find cargo at least
-    if Command::new("cargo").args(["--version"]).output().is_ok() {
-        return Ok(PackageManager::Cargo);
+    for (manager, cmd, arg) in [
+        (PackageManager::Cargo, "cargo", "--version"),
+        (PackageManager::Go, "go", "version"),
+        (PackageManager::Uv, "uv", "--version"),
+    ] {
+        if Command::new(cmd).arg(arg).output().is_ok() {
+            return Ok(manager);
+        }
     }
     Err(ParseError::NoSupportedPackageManager)
 }
@@ -181,6 +205,8 @@ mod tests {
             (PackageManager::Homebrew, "homebrew"),
             (PackageManager::Pip, "pip"),
             (PackageManager::Npm, "npm"),
+            (PackageManager::Go, "go"),
+            (PackageManager::Uv, "uv"),
         ];
 
         for (manager, expected) in cases {
@@ -234,6 +260,8 @@ mod tests {
             PackageManager::from_str("npm").unwrap(),
             PackageManager::Npm
         );
+        assert_eq!(PackageManager::from_str("go").unwrap(), PackageManager::Go);
+        assert_eq!(PackageManager::from_str("uv").unwrap(), PackageManager::Uv);
         assert!(PackageManager::from_str("invalid").is_err());
     }
 
@@ -271,6 +299,11 @@ mod tests {
             PackageManager::Npm.install_command(),
             vec!["npm", "install", "--global"]
         );
+        assert_eq!(PackageManager::Go.install_command(), vec!["go", "install"]);
+        assert_eq!(
+            PackageManager::Uv.install_command(),
+            vec!["uv", "tool", "install"]
+        );
     }
 
     #[test]
@@ -284,5 +317,7 @@ mod tests {
         assert!(!PackageManager::Homebrew.requires_sudo());
         assert!(!PackageManager::Pip.requires_sudo());
         assert!(!PackageManager::Npm.requires_sudo());
+        assert!(!PackageManager::Go.requires_sudo());
+        assert!(!PackageManager::Uv.requires_sudo());
     }
 }

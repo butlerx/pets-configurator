@@ -2,6 +2,7 @@ use crate::{
     Args,
     actions::{Action, Cause},
     pet_files::ParseError,
+    python_environment::PythonEnvironment,
 };
 use clap::{CommandFactory, ValueEnum};
 use clap_complete::{Shell, generate};
@@ -22,6 +23,7 @@ pub struct Manifest {
     pub repository: Repository,
     pub generated: Vec<Generated>,
     pub package_sets: Vec<PackageSet>,
+    pub python_environments: Vec<PythonEnvironment>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -80,6 +82,12 @@ impl Manifest {
     }
 
     pub fn plan_actions(&self, root: &Path) -> Result<Vec<Action>, ParseError> {
+        self.validate_python_environments(root)?;
+        let python_environments = self
+            .python_environments
+            .iter()
+            .map(|resource| resource.plan(root))
+            .collect::<Result<Vec<_>, _>>()?;
         let repository = self.repository.plan(root)?;
         let package_sets = self
             .package_sets
@@ -95,6 +103,7 @@ impl Manifest {
         Ok(repository
             .into_iter()
             .chain(package_sets.into_iter().flatten())
+            .chain(python_environments.into_iter().flatten())
             .chain(generated.into_iter().flatten())
             .collect())
     }
@@ -110,6 +119,18 @@ impl Manifest {
     }
 
     pub fn resource_statuses(&self, root: &Path) -> Result<Vec<ResourceStatus>, ParseError> {
+        self.validate_python_environments(root)?;
+        let python_environments = self
+            .python_environments
+            .iter()
+            .map(|resource| {
+                resource.is_current(root).map(|in_sync| ResourceStatus {
+                    name: resource.path.clone(),
+                    kind: "python environment",
+                    in_sync,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let repository = self
             .repository
             .submodules
@@ -147,8 +168,39 @@ impl Manifest {
         Ok(repository
             .into_iter()
             .chain(package_sets)
+            .chain(python_environments)
             .chain(generated)
             .collect())
+    }
+
+    fn validate_python_environments(&self, root: &Path) -> Result<(), ParseError> {
+        if self
+            .python_environments
+            .iter()
+            .filter(|resource| resource.default)
+            .count()
+            > 1
+        {
+            return Err(invalid_manifest(
+                root,
+                "only one Python environment may select the default Python".into(),
+            ));
+        }
+        let mut paths = std::collections::HashSet::new();
+        for resource in &self.python_environments {
+            let path = resource.resolved_path(root);
+            if paths
+                .iter()
+                .any(|other: &PathBuf| other.starts_with(&path) || path.starts_with(other))
+            {
+                return Err(invalid_manifest(
+                    root,
+                    format!("overlapping Python environment path '{}'", resource.path),
+                ));
+            }
+            paths.insert(path);
+        }
+        Ok(())
     }
 }
 
@@ -303,7 +355,7 @@ fn submodule_status_has_drift(output: &str) -> bool {
         .any(|line| matches!(line.as_bytes().first(), Some(b'-' | b'+' | b'U')))
 }
 
-fn hex_digest(bytes: &[u8]) -> String {
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     bytes.iter().fold(
         String::with_capacity(bytes.len() * 2),
@@ -434,6 +486,32 @@ lockfile = "package-lock.json"
         let actions = manifest.plan_actions(root.path()).unwrap();
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].cause(), Cause::Pkg);
+    }
+
+    #[test]
+    fn plans_python_environment_and_reports_drift() {
+        let root = tempdir().unwrap();
+        fs::write(root.path().join(FILE_NAME), "version = 1\n[[python_environments]]\npath = 'provider'\npython = '3.12'\npackages = ['pynvim']\ndefault = true\n").unwrap();
+        let manifest = Manifest::load(root.path()).unwrap().unwrap();
+        assert_eq!(manifest.python_environments.len(), 1);
+        assert_eq!(manifest.plan_actions(root.path()).unwrap().len(), 3);
+        let statuses = manifest.resource_statuses(root.path()).unwrap();
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].kind, "python environment");
+        assert!(!statuses[0].in_sync);
+    }
+
+    #[test]
+    fn rejects_conflicting_python_environments() {
+        let root = tempdir().unwrap();
+        for second_path in ["provider", "other"] {
+            fs::write(root.path().join(FILE_NAME), format!("version = 1\n[[python_environments]]\npath = 'provider'\npython = '3.12'\npackages = ['pynvim']\ndefault = true\n[[python_environments]]\npath = '{second_path}'\npython = '3.13'\npackages = ['pynvim']\ndefault = true\n")).unwrap();
+            let manifest = Manifest::load(root.path()).unwrap().unwrap();
+            assert!(manifest.plan_actions(root.path()).is_err());
+        }
+        fs::write(root.path().join(FILE_NAME), "version = 1\n[[python_environments]]\npath = 'provider'\npython = '3.12'\npackages = ['pynvim']\n[[python_environments]]\npath = 'provider'\npython = '3.13'\npackages = ['pynvim']\n").unwrap();
+        let manifest = Manifest::load(root.path()).unwrap().unwrap();
+        assert!(manifest.plan_actions(root.path()).is_err());
     }
 
     #[test]

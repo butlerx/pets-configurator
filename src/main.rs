@@ -11,6 +11,7 @@ mod lock;
 mod manifest;
 mod pet_files;
 mod planner;
+mod python_environment;
 mod summary;
 
 #[derive(Parser, Debug)]

@@ -27,9 +27,15 @@ pub fn load_and_plan(conf_dir: &str) -> Result<Vec<actions::Action>, ExitCode> {
         ExitCode::FAILURE
     })?;
 
-    Ok(manifest_actions
+    // Native/toolchain packages must be installed before manifest resources
+    // invoke tools such as uv, and all resources precede file post-hooks.
+    let (packages, files): (Vec<_>, Vec<_>) = planner::plan_actions(files)
         .into_iter()
-        .chain(planner::plan_actions(files))
+        .partition(|action| action.cause() == actions::Cause::Pkg);
+    Ok(packages
+        .into_iter()
+        .chain(manifest_actions)
+        .chain(files)
         .collect())
 }
 
