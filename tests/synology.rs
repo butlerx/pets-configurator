@@ -4,6 +4,7 @@ use std::{
     fmt::Write,
     fs,
     os::unix::fs::PermissionsExt,
+    path::Path,
     process::{Command, Output},
 };
 use tempfile::{TempDir, tempdir};
@@ -14,13 +15,35 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        for binary in ["/opt/bin/opkg", "/usr/syno/bin/synopkg"] {
+            assert!(
+                !Path::new(binary).exists(),
+                "refusing to run Synology fixtures: canonical package manager {binary} exists and could bypass fixture PATH"
+            );
+        }
         let fixture = Self {
             root: tempdir().unwrap(),
         };
         for dir in ["bin", "pets", "home", "opkg", "synopkg"] {
             fs::create_dir(fixture.root.path().join(dir)).unwrap();
         }
-        fixture.script("sudo", "#!/bin/sh\nexec \"$@\"\n");
+        fixture.script(
+            "sudo",
+            r#"#!/bin/sh
+: "${FIXTURE:?FIXTURE must be set}"
+executable=$(command -v "$1") || exit 1
+if [ "$executable" != "$FIXTURE/bin/${executable##*/}" ] ||
+   [ ! -f "$executable" ] || [ ! -x "$executable" ] || [ -L "$executable" ]; then
+  echo "fixture sudo refuses non-fixture executable: $1" >&2
+  exit 1
+fi
+shift
+# Simulate sudo replacing PATH after resolving the allowed fixture executable.
+PATH=/nonexistent
+export PATH
+exec "$executable" "$@"
+"#,
+        );
         fixture.script(
             "opkg",
             r#"#!/bin/sh
@@ -28,6 +51,11 @@ case "$1" in
   --version) echo 'opkg 0.6'; exit 0 ;;
   info)
     [ "$FAIL_QUERY" != opkg ] || { echo 'permission denied' >&2; exit 1; }
+    count=0
+    [ ! -f "$FIXTURE/info-count" ] || read -r count < "$FIXTURE/info-count"
+    count=$((count + 1))
+    echo "$count" > "$FIXTURE/info-count"
+    [ "$FAIL_QUERY" != second-info ] || [ "$count" -lt 2 ] || { echo 'second query failed' >&2; exit 1; }
     [ "$2" != unknown ] || exit 0
     printf 'Package: %s\nVersion: 1.0\n\n' "$2"
     ;;
@@ -194,6 +222,29 @@ fn failed_detection_probe_is_not_selected() {
 }
 
 #[test]
+fn homebrew_detection_uses_brew_executable_alias() {
+    let fixture = Fixture::new();
+    for manager in ["opkg", "synopkg"] {
+        fs::remove_file(fixture.root.path().join("bin").join(manager)).unwrap();
+    }
+    fixture.script(
+        "brew",
+        r#"#!/bin/sh
+case "$1" in
+  --version) echo 'Homebrew 4.0' ;;
+  info) echo 'Git: stable 1.0' ;;
+  list) exit 1 ;;
+  install) echo "brew $*" >> "$FIXTURE/operations" ;;
+  *) exit 2 ;;
+esac
+"#,
+    );
+    fixture.config(&["Git"]);
+    success(&fixture.command().output().unwrap());
+    assert_eq!(fixture.operations(), "brew install Git\n");
+}
+
+#[test]
 fn existing_distro_manager_keeps_precedence_over_entware() {
     let fixture = Fixture::new();
     fixture.script("apt", "#!/bin/sh\nexit 0\n");
@@ -208,6 +259,100 @@ fn existing_distro_manager_keeps_precedence_over_entware() {
     fixture.config(&["git"]);
     success(&fixture.command().output().unwrap());
     assert_eq!(fixture.operations(), "apt-get -y install git\n");
+}
+
+#[test]
+fn path_only_managers_survive_sudo_resetting_path() {
+    for package in ["opkg:Git", "synopkg:Git"] {
+        let fixture = Fixture::new();
+        fixture.config(&[package]);
+        success(
+            &fixture
+                .command()
+                .current_dir(fixture.root.path())
+                .env("PATH", "bin")
+                .output()
+                .unwrap(),
+        );
+        assert!(fixture.operations().contains("Git"));
+        assert!(fixture.root.path().join("deployed").exists());
+    }
+}
+
+#[test]
+fn failed_synopkg_query_does_not_fall_through_to_cargo() {
+    for mode in [None, Some("--dry-run"), Some("--check")] {
+        let fixture = Fixture::new();
+        fs::remove_file(fixture.root.path().join("bin/opkg")).unwrap();
+        fixture.script("cargo", "#!/bin/sh\nexit 0\n");
+        fixture.config(&["Git"]);
+        let mut command = fixture.command();
+        command.env("FAIL_QUERY", "synopkg");
+        if let Some(mode) = mode {
+            command.arg(mode);
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success(), "{mode:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("cannot list packages"));
+        fixture.assert_no_changes();
+    }
+}
+
+#[test]
+fn dsm_package_availability_is_validated_once_per_file() {
+    let fixture = Fixture::new();
+    fixture.config(&["opkg:git"]);
+    success(
+        &fixture
+            .command()
+            .env("FAIL_QUERY", "second-info")
+            .output()
+            .unwrap(),
+    );
+    assert!(fixture.root.path().join("deployed").exists());
+    assert_eq!(
+        fs::read_to_string(fixture.root.path().join("info-count"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
+}
+
+#[test]
+fn package_query_failure_blocks_unrelated_deployments() {
+    let fixture = Fixture::new();
+    fixture.config(&["opkg:git"]);
+    let other = fixture.root.path().join("other");
+    fs::write(
+        fixture.root.path().join("pets/other"),
+        format!("# pets: destfile={}\nbody\n", other.display()),
+    )
+    .unwrap();
+    assert!(
+        !fixture
+            .command()
+            .env("FAIL_QUERY", "opkg")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    fixture.assert_no_changes();
+    assert!(!other.exists());
+}
+
+#[test]
+fn fixture_sudo_refuses_host_executables() {
+    let fixture = Fixture::new();
+    let output = Command::new("/bin/sh")
+        .arg(fixture.root.path().join("bin/sudo"))
+        .args(["/bin/sh", "-c", "exit 0"])
+        .env("FIXTURE", fixture.root.path())
+        .env("PATH", fixture.root.path().join("bin"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("refuses non-fixture executable"));
 }
 
 #[test]

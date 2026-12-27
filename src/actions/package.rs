@@ -292,13 +292,13 @@ impl Package {
 
     fn dsm_query(&self, args: &[&str]) -> Result<String, ActionError> {
         let binary = self.package_manager.binary();
-        let output = Command::new(binary)
+        let output = Command::new(&binary)
             .args(args)
             .output()
             .map_err(|_| ActionError::NoPackageManager)?;
         if !output.status.success() {
             return Err(ActionError::ExecError(
-                binary.to_string(),
+                binary,
                 output.status.code().unwrap_or(1),
                 String::from_utf8_lossy(&output.stderr).to_string(),
             ));

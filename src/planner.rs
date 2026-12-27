@@ -51,34 +51,31 @@ pub fn plan_actions(files: Vec<PetsFile>) -> Result<Vec<actions::Action>, action
     // Check validation errors in individual files. At this stage, the
     // command in the "pre" validation directive may not be installed yet.
     // An error in one file means we're gonna skip it but proceed with the rest.
-    // DSM queries can fail because of permissions or missing Entware. Do not
-    // silently skip those files and report success, or assume a query failure
-    // means a package needs reinstalling.
-    for pkg in files.iter().flat_map(PetsFile::packages) {
-        if pkg.package_manager.is_dsm_manager() {
-            pkg.is_valid()?;
-        }
-    }
+    // DSM package errors are fatal, not reasons to silently skip a file.
     let good_pets = files
         .into_iter()
-        .filter(PetsFile::is_valid)
-        .collect::<Vec<_>>();
+        .filter_map(|file| match file.is_valid() {
+            Ok(true) => Some(Ok(file)),
+            Ok(false) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     // Determines a list of packages that need to be installed.
-    let mut pkgs = HashSet::new();
-    for pkg in good_pets.iter().flat_map(PetsFile::packages) {
-        let needs_install = match pkg.is_installed() {
-            Ok(installed) => !installed,
-            Err(error) if pkg.package_manager.is_dsm_manager() => return Err(error),
-            Err(error) => {
-                matches!(pkg.package_manager, PackageManager::Go | PackageManager::Uv)
-                    || !matches!(error, actions::ActionError::NoPackageManager)
+    let pkgs = good_pets
+        .iter()
+        .flat_map(PetsFile::packages)
+        .filter_map(|pkg| match pkg.is_installed() {
+            Ok(true) => None,
+            Err(error) if pkg.package_manager.is_dsm_manager() => Some(Err(error)),
+            Err(actions::ActionError::NoPackageManager)
+                if !matches!(pkg.package_manager, PackageManager::Go | PackageManager::Uv) =>
+            {
+                None
             }
-        };
-        if needs_install {
-            pkgs.insert(pkg.clone());
-        }
-    }
+            Ok(false) | Err(_) => Some(Ok(pkg.clone())),
+        })
+        .collect::<Result<HashSet<_>, _>>()?;
 
     // Generate the list of actions to perform.
     let trigger_actions = good_pets
