@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#MISE description="Attach a target's archive and checksum to an existing GitHub release"
+#USAGE arg "<tag>" help="Existing GitHub release tag"
+#USAGE arg "<target>" help="Rust target triple matching the packaged binary"
+set -euo pipefail
+
+tag="${usage_tag?}"
+target="${usage_target?}"
+if [[ ! "$target" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+  echo "Invalid release target: $target" >&2
+  exit 1
+fi
+
+archive="dist/pets-$target.tar.gz"
+[[ -f "$archive" && -f "$archive.sha256" ]]
+gh release upload "$tag" "$archive" "$archive.sha256" --clobber

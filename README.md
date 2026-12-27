@@ -62,6 +62,51 @@ Apply:
 pets
 ```
 
+## Prebuilt binaries
+
+New [GitHub releases](https://github.com/butlerx/pets-configurator/releases) attach
+`pets-<target>.tar.gz` archives containing the `pets` executable, with matching
+`.tar.gz.sha256` checksums:
+
+| Target                         | Platform                                      |
+| ------------------------------ | --------------------------------------------- |
+| `x86_64-unknown-linux-gnu`      | Intel/AMD Linux, glibc 2.17+                   |
+| `aarch64-unknown-linux-gnu`     | ARM64 Linux, glibc 2.17+                       |
+| `x86_64-unknown-linux-musl`     | Static Intel/AMD Linux; Alpine and DSM         |
+| `aarch64-unknown-linux-musl`    | Static ARM64 Linux; Alpine                    |
+| `x86_64-apple-darwin`           | Intel macOS 11+                               |
+| `aarch64-apple-darwin`          | Apple Silicon macOS 11+                       |
+
+Download the archive and checksum for your machine, verify the checksum with
+`sha256sum -c <archive>.sha256` (or `shasum -a 256 -c <archive>.sha256` on macOS),
+then extract it with `tar -xzf <archive>`. Older releases may not have binaries.
+
+### Building release assets locally
+
+From a checkout of this repository, with [mise](https://mise.jdx.dev/) installed:
+
+```sh
+mise install rust zig cargo:cargo-zigbuild
+mise run --skip-tools release:build x86_64-unknown-linux-musl
+mise run --skip-tools release:package x86_64-unknown-linux-musl
+```
+
+These executable task files live in `.mise/tasks/release/` and are the same
+commands used by the GitHub release workflow. The build task uses `cargo zigbuild`
+with pinned Zig and cargo-zigbuild versions. GNU targets explicitly select glibc
+2.17; macOS targets use the Apple SDK and default to macOS 11. Build macOS targets
+on macOS, or supply `SDKROOT` pointing to an existing macOS SDK when cross-building.
+Cross-compiled binaries are not executed on an incompatible build host.
+
+To upload the generated archive and checksum to an **existing** release, after
+authenticating GitHub CLI:
+
+```sh
+GH_REPO=butlerx/pets-configurator mise run --skip-tools release:upload vX.Y.Z x86_64-unknown-linux-musl
+```
+
+Uploads replace assets of the same name, making a failed release job rerunnable.
+
 ## Usage
 
 ```
@@ -131,8 +176,95 @@ See [sample_pet](./sample_pet) for example configurations.
 | RHEL / Fedora   | yum                     |
 | Alpine          | apk                     |
 | Arch Linux      | pacman, yay             |
+| Synology DSM 7  | Entware opkg, synopkg    |
 | macOS           | Homebrew                |
 | Cross-platform  | Cargo, pip, npm, Go, uv  |
+
+### Synology DSM
+
+For **64-bit Intel/AMD NAS models running DSM 7**, use the static Linux binary
+attached to new [GitHub releases](https://github.com/butlerx/pets-configurator/releases).
+This avoids depending on DSM's system glibc or a Rust installation on the NAS.
+Each release includes `pets-x86_64-unknown-linux-musl.tar.gz` (containing the
+`pets` executable) and a matching `.tar.gz.sha256` checksum file. Older releases
+may not include these assets.
+
+Download both files from the release page, or use GitHub CLI on your workstation
+once a release with these assets is available:
+
+```sh
+gh release download --repo butlerx/pets-configurator \
+  --pattern 'pets-x86_64-unknown-linux-musl.tar.gz*'
+sha256sum -c pets-x86_64-unknown-linux-musl.tar.gz.sha256 && \
+  tar -xzf pets-x86_64-unknown-linux-musl.tar.gz && \
+  scp pets user@nas:/tmp/pets
+```
+
+Alternatively, use the repository's release task to build from source:
+
+```sh
+mise install rust zig cargo:cargo-zigbuild
+mise run --skip-tools release:build x86_64-unknown-linux-musl
+scp target/x86_64-unknown-linux-musl/release/pets user@nas:/tmp/pets
+```
+
+SSH into the NAS (enable SSH in DSM's Control Panel first), then place the binary
+on a persistent volume. Replace `/volume1` if you use a different volume:
+
+```sh
+sudo mkdir -p /volume1/pets-bin /volume1/pets
+sudo cp /tmp/pets /volume1/pets-bin/pets
+sudo chmod 755 /volume1/pets-bin/pets
+/volume1/pets-bin/pets --version
+```
+
+Put your configuration repository in `/volume1/pets`. For example:
+
+```text
+# pets: when=os:synology
+# pets: destfile=/volume1/pets-managed/example.conf
+# pets: package=opkg:curl
+# pets: package=synopkg:Git
+```
+
+- **Entware:** install and configure Entware separately using its
+  [Synology installation guide](https://github.com/Entware/Entware/wiki/Install-on-Synology-NAS).
+  Pets uses `/opt/bin/opkg` when present. Refresh its package metadata with
+  `sudo /opt/bin/opkg update` before the first sync; Pets does not refresh feeds
+  or bootstrap Entware during discovery or preview. Package availability uses
+  the local metadata, so stale feeds may require another update.
+- **DSM packages:** `synopkg:Git` uses the internal, case-sensitive package ID,
+  not its display name. Pets runs `/usr/syno/bin/synopkg install_from_server Git`,
+  one package at a time. Configure any third-party sources in **Package Center →
+  Settings → Package Sources** first. Native remote availability is resolved by
+  the installer, not queried during preview. Packages requiring installation
+  wizard input may still need manual setup in Package Center.
+- Unprefixed packages use opkg when detected, otherwise synopkg on DSM. Explicit
+  prefixes are recommended when a repository mixes the two package systems.
+- Both installers require root. Run Pets as root for system configuration;
+  opkg queries may also require root to access its lock/status data. Pets treats
+  failed package queries as errors, not as evidence that a package is missing.
+- `when=os:synology` (alias `os:dsm`) matches Linux systems with DSM's
+  `/etc.defaults/synoinfo.conf` and `/usr/syno` paths. DSM also matches `os:linux`.
+- Installed packages are left alone, including stopped DSM packages. This does
+  not manage upgrades, removals, service state, or local `.spk` artifacts. Use
+  explicit `post` commands for service actions when appropriate.
+
+Preview using a PATH that also works for Entware tools and package scripts:
+
+```sh
+sudo env PATH=/opt/bin:/opt/sbin:/usr/syno/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+  /volume1/pets-bin/pets --conf-dir /volume1/pets --dry-run
+```
+
+Remove `--dry-run` to apply, or replace it with `--check` to check drift without
+installing packages or deploying files. DSM may regenerate settings managed by
+its Control Panel or Package Center; avoid overwriting those files blindly.
+There is no DSM ACL-management support beyond existing POSIX ownership/mode
+handling. Synology CLI behavior is based on
+[documented community usage](https://github.com/SynoCommunity/spksrc/issues/3403);
+the static build and CLI fixtures are tested on Linux, not on a physical NAS.
+ARM NAS models need a different build target and are not covered by this recipe.
 
 ## Configuration directives
 
@@ -174,7 +306,7 @@ while other valid configuration files continue to be processed.
 | `package`  | Package to install before deploying. Can be specified multiple times. Prefix with a package manager to override the default: `cargo:exa`, `yay:i3lock-color`, `npm:prettier`. npm packages are installed globally and may use scoped names or exact versions. |
 | `pre`      | Validation command. Must exit 0 for the file to be deployed. The source file path is appended as an argument.                                                                                                                                                 |
 | `post`     | Command to run after the file is deployed (e.g. restart a service).                                                                                                                                                                                           |
-| `when`     | Conditional directive. File is only applied when all conditions match. Supports `hostname:<name>` and `os:linux` / `os:macos`. Can be specified multiple times (AND logic).                                                                                   |
+| `when`     | Conditional directive. File is only applied when all conditions match. Supports `hostname:<name>` and `os:linux` / `os:macos` / `os:synology` (`os:dsm`). Can be specified multiple times (AND logic).                                                                                   |
 
 ### Cross-platform package managers
 
@@ -210,7 +342,8 @@ once installed. `@latest` means install if missing, not upgrade on every sync.
 Remote resolution and build errors are reported by the installers, not by a
 separate package lookup during planning.
 
-Package-manager executables must be on `PATH`. Native `package` directives can
+Package-manager executables must be on `PATH`, except for the standard DSM
+paths documented above. Native `package` directives can
 provision the Go and uv toolchains before their tools are installed in the same
 run. Ensure tool installation directories are on your shell's `PATH`. To put
 Go tools in the same user-local directory as uv:
