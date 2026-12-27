@@ -1,6 +1,7 @@
 [tools]
 rust                   = { version = "stable", profile = "default", components = "rust-analyzer" }
-zig                    = "0.14.1"
+# Zig >= 0.15 enables cargo-zigbuild's macOS SDKROOT library-path workaround.
+zig                    = "0.15.2"
 "cargo:cargo-zigbuild" = "0.25.1"
 prek                   = "latest"
 tombi                  = "1.11.2"
