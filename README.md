@@ -180,92 +180,6 @@ See [sample_pet](./sample_pet) for example configurations.
 | macOS           | Homebrew                |
 | Cross-platform  | Cargo, pip, npm, Go, uv  |
 
-### Synology DSM
-
-For **64-bit Intel/AMD NAS models running DSM 7**, use the static Linux binary
-attached to new [GitHub releases](https://github.com/butlerx/pets-configurator/releases).
-This avoids depending on DSM's system glibc or a Rust installation on the NAS.
-Each release includes `pets-x86_64-unknown-linux-musl.tar.gz` (containing the
-`pets` executable) and a matching `.tar.gz.sha256` checksum file. Older releases
-may not include these assets.
-
-Download both files from the release page, or use GitHub CLI on your workstation
-once a release with these assets is available:
-
-```sh
-gh release download --repo butlerx/pets-configurator \
-  --pattern 'pets-x86_64-unknown-linux-musl.tar.gz*'
-sha256sum -c pets-x86_64-unknown-linux-musl.tar.gz.sha256 && \
-  tar -xzf pets-x86_64-unknown-linux-musl.tar.gz && \
-  scp pets user@nas:/tmp/pets
-```
-
-Alternatively, use the repository's release task to build from source:
-
-```sh
-mise install rust zig cargo:cargo-zigbuild
-mise run --skip-tools release:build x86_64-unknown-linux-musl
-scp target/x86_64-unknown-linux-musl/release/pets user@nas:/tmp/pets
-```
-
-SSH into the NAS (enable SSH in DSM's Control Panel first), then place the binary
-on a persistent volume. Replace `/volume1` if you use a different volume:
-
-```sh
-sudo mkdir -p /volume1/pets-bin /volume1/pets
-sudo cp /tmp/pets /volume1/pets-bin/pets
-sudo chmod 755 /volume1/pets-bin/pets
-/volume1/pets-bin/pets --version
-```
-
-Put your configuration repository in `/volume1/pets`. For example:
-
-```text
-# pets: when=os:synology
-# pets: destfile=/volume1/pets-managed/example.conf
-# pets: package=opkg:curl
-# pets: package=synopkg:Git
-```
-
-- **Entware:** install and configure Entware separately using its
-  [Synology installation guide](https://github.com/Entware/Entware/wiki/Install-on-Synology-NAS).
-  Pets uses `/opt/bin/opkg` when present. Refresh its package metadata with
-  `sudo /opt/bin/opkg update` before the first sync; Pets does not refresh feeds
-  or bootstrap Entware during discovery or preview. Package availability uses
-  the local metadata, so stale feeds may require another update.
-- **DSM packages:** `synopkg:Git` uses the internal, case-sensitive package ID,
-  not its display name. Pets runs `/usr/syno/bin/synopkg install_from_server Git`,
-  one package at a time. Configure any third-party sources in **Package Center →
-  Settings → Package Sources** first. Native remote availability is resolved by
-  the installer, not queried during preview. Packages requiring installation
-  wizard input may still need manual setup in Package Center.
-- Unprefixed packages use opkg when detected, otherwise synopkg on DSM. Explicit
-  prefixes are recommended when a repository mixes the two package systems.
-- Both installers require root. Run Pets as root for system configuration;
-  opkg queries may also require root to access its lock/status data. Pets treats
-  failed package queries as errors, not as evidence that a package is missing.
-- `when=os:synology` (alias `os:dsm`) matches Linux systems with DSM's
-  `/etc.defaults/synoinfo.conf` and `/usr/syno` paths. DSM also matches `os:linux`.
-- Installed packages are left alone, including stopped DSM packages. This does
-  not manage upgrades, removals, service state, or local `.spk` artifacts. Use
-  explicit `post` commands for service actions when appropriate.
-
-Preview using a PATH that also works for Entware tools and package scripts:
-
-```sh
-sudo env PATH=/opt/bin:/opt/sbin:/usr/syno/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
-  /volume1/pets-bin/pets --conf-dir /volume1/pets --dry-run
-```
-
-Remove `--dry-run` to apply, or replace it with `--check` to check drift without
-installing packages or deploying files. DSM may regenerate settings managed by
-its Control Panel or Package Center; avoid overwriting those files blindly.
-There is no DSM ACL-management support beyond existing POSIX ownership/mode
-handling. Synology CLI behavior is based on
-[documented community usage](https://github.com/SynoCommunity/spksrc/issues/3403);
-the static build and CLI fixtures are tested on Linux, not on a physical NAS.
-ARM NAS models need a different build target and are not covered by this recipe.
-
 ## Configuration directives
 
 Directives are embedded as comments in your config files using `# pets:`. The
@@ -308,22 +222,32 @@ while other valid configuration files continue to be processed.
 | `post`     | Command to run after the file is deployed (e.g. restart a service).                                                                                                                                                                                           |
 | `when`     | Conditional directive. File is only applied when all conditions match. Supports `hostname:<name>` and `os:linux` / `os:macos` / `os:synology` (`os:dsm`). Can be specified multiple times (AND logic).                                                                                   |
 
-### Cross-platform package managers
+### Package managers
 
-Language-ecosystem package managers can be used on both Linux and macOS,
-independently of the default system package manager:
+Package prefixes override the detected system package manager. Language-ecosystem
+managers work on both Linux and macOS, independently of the system manager:
 
-| Prefix   | Install command            | Packages                  |
-| -------- | -------------------------- | ------------------------- |
-| `cargo:` | `cargo install`            | Rust CLI tools            |
-| `pip:`   | `pip install`              | Python packages           |
-| `npm:`   | `npm install --global`     | Global Node.js packages   |
-| `go:`    | `go install`               | Go command packages       |
-| `uv:`    | `uv tool install`          | Isolated Python CLI tools |
+| Prefix      | Install command               | Packages                  |
+| ----------- | ----------------------------- | ------------------------- |
+| `apt:`      | `apt-get -y install`          | Debian / Ubuntu           |
+| `yum:`      | `yum -y install`              | RHEL / Fedora             |
+| `apk:`      | `apk add`                     | Alpine                    |
+| `pacman:`   | `pacman -S --noconfirm`       | Arch Linux                |
+| `yay:`      | `yay -S --noconfirm`          | Arch Linux / AUR          |
+| `homebrew:` | `brew install`                | macOS (also `brew:`)      |
+| `opkg:`     | `opkg install`                | Entware utilities         |
+| `synopkg:`  | `synopkg install_from_server` | Native DSM packages       |
+| `cargo:`    | `cargo install`               | Rust CLI tools            |
+| `pip:`      | `pip install`                 | Python packages           |
+| `npm:`      | `npm install --global`        | Global Node.js packages   |
+| `go:`       | `go install`                  | Go command packages       |
+| `uv:`       | `uv tool install`             | Isolated Python CLI tools |
 
 For example:
 
 ```text
+# pets: package=opkg:curl
+# pets: package=synopkg:Git
 # pets: package=cargo:bat
 # pets: package=pip:pynvim
 # pets: package=npm:prettier
@@ -332,6 +256,15 @@ For example:
 # pets: package=uv:ruff
 # pets: package=uv:llm==0.23
 ```
+
+`opkg:` requires an existing Entware installation and locally refreshed package
+metadata (`sudo /opt/bin/opkg update`). `synopkg:` uses case-sensitive internal
+package IDs and sources configured in Package Center, not local `.spk` files.
+Both installers require root; opkg queries may also require root. Failed queries
+halt planning rather than trigger reinstallations. Installed packages, including
+stopped DSM packages, are left alone. Pets does not bootstrap these managers or
+refresh their feeds. DSM may regenerate Control Panel or Package Center settings;
+avoid overwriting those generated files blindly.
 
 Pets runs `go install <package>@<version>` (defaulting to `@latest` when omitted)
 and `uv tool install <package>`, one tool at a time, without sudo. Go tools are
@@ -342,8 +275,8 @@ once installed. `@latest` means install if missing, not upgrade on every sync.
 Remote resolution and build errors are reported by the installers, not by a
 separate package lookup during planning.
 
-Package-manager executables must be on `PATH`, except for the standard DSM
-paths documented above. Native `package` directives can
+Package-manager executables must be on `PATH`. Pets also checks the standard
+paths `/opt/bin/opkg` and `/usr/syno/bin/synopkg`. Native `package` directives can
 provision the Go and uv toolchains before their tools are installed in the same
 run. Ensure tool installation directories are on your shell's `PATH`. To put
 Go tools in the same user-local directory as uv:
@@ -477,6 +410,10 @@ Supported conditions:
 | `hostname:<name>` | `when=hostname:myserver` | System hostname matches exactly             |
 | `os:linux`        | `when=os:linux`          | Running on Linux                            |
 | `os:macos`        | `when=os:macos`          | Running on macOS (also accepts `os:darwin`) |
+| `os:synology`     | `when=os:synology`       | Running on DSM (also accepts `os:dsm`)     |
+
+DSM also matches `os:linux`; `os:synology` requires the DSM system paths
+`/etc.defaults/synoinfo.conf` and `/usr/syno` to be present.
 
 ### Backups
 
