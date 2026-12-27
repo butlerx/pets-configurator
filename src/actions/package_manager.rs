@@ -10,6 +10,8 @@ pub enum PackageManager {
     Apk,
     Yay,
     Pacman,
+    Opkg,
+    Synopkg,
     Cargo,
     Homebrew,
     Pip,
@@ -26,6 +28,8 @@ impl fmt::Display for PackageManager {
             PackageManager::Apk => "apk",
             PackageManager::Yay => "yay",
             PackageManager::Pacman => "pacman",
+            PackageManager::Opkg => "opkg",
+            PackageManager::Synopkg => "synopkg",
             PackageManager::Cargo => "cargo",
             PackageManager::Homebrew => "homebrew",
             PackageManager::Pip => "pip",
@@ -47,6 +51,8 @@ impl str::FromStr for PackageManager {
             "apk" => Ok(PackageManager::Apk),
             "yay" => Ok(PackageManager::Yay),
             "pacman" => Ok(PackageManager::Pacman),
+            "opkg" => Ok(PackageManager::Opkg),
+            "synopkg" => Ok(PackageManager::Synopkg),
             "cargo" => Ok(PackageManager::Cargo),
             "homebrew" | "brew" => Ok(PackageManager::Homebrew),
             "pip" | "pip3" => Ok(PackageManager::Pip),
@@ -79,6 +85,10 @@ impl PackageManager {
                 "-S".to_string(),
                 "--noconfirm".to_string(),
             ],
+            PackageManager::Opkg => vec![self.binary().to_string(), "install".to_string()],
+            PackageManager::Synopkg => {
+                vec![self.binary().to_string(), "install_from_server".to_string()]
+            }
             PackageManager::Cargo => vec!["cargo".to_string(), "install".to_string()],
             PackageManager::Homebrew => vec!["brew".to_string(), "install".to_string()],
             PackageManager::Pip => vec![pip_binary().to_string(), "install".to_string()],
@@ -95,41 +105,66 @@ impl PackageManager {
     pub fn requires_sudo(self) -> bool {
         matches!(
             self,
-            PackageManager::Apt | PackageManager::Yum | PackageManager::Pacman
+            PackageManager::Apt
+                | PackageManager::Yum
+                | PackageManager::Pacman
+                | PackageManager::Opkg
+                | PackageManager::Synopkg
         )
+    }
+
+    /// DSM's login and sudo PATHs often omit these package managers.
+    pub fn binary(self) -> &'static str {
+        let (name, path) = match self {
+            Self::Opkg => ("opkg", "/opt/bin/opkg"),
+            Self::Synopkg => ("synopkg", "/usr/syno/bin/synopkg"),
+            _ => unreachable!("only DSM package managers need a binary override"),
+        };
+        if std::path::Path::new(path).is_file() {
+            path
+        } else {
+            name
+        }
+    }
+
+    pub fn is_dsm_manager(self) -> bool {
+        matches!(self, Self::Opkg | Self::Synopkg)
     }
 }
 
 #[cfg(target_os = "linux")]
 pub fn which() -> Result<PackageManager, ParseError> {
+    // Preserve distro-manager precedence. On DSM, prefer Entware utilities
+    // when available, then native packages, before ecosystem managers.
     let commands = [
-        ("apt", vec!["--help"]),
-        ("yum", vec!["--help"]),
-        ("apk", vec!["--version"]),
-        ("yay", vec!["--version"]),
-        ("pacman", vec!["--version"]),
-        ("brew", vec!["--version"]),
-        ("cargo", vec!["--version"]),
-        ("go", vec!["version"]),
-        ("uv", vec!["--version"]),
+        (PackageManager::Apt, "apt", vec!["--help"]),
+        (PackageManager::Yum, "yum", vec!["--help"]),
+        (PackageManager::Apk, "apk", vec!["--version"]),
+        (PackageManager::Yay, "yay", vec!["--version"]),
+        (PackageManager::Pacman, "pacman", vec!["--version"]),
+        (
+            PackageManager::Opkg,
+            PackageManager::Opkg.binary(),
+            vec!["--version"],
+        ),
+        (
+            PackageManager::Synopkg,
+            PackageManager::Synopkg.binary(),
+            vec!["list", "--name"],
+        ),
+        (PackageManager::Homebrew, "brew", vec!["--version"]),
+        (PackageManager::Cargo, "cargo", vec!["--version"]),
+        (PackageManager::Go, "go", vec!["version"]),
+        (PackageManager::Uv, "uv", vec!["--version"]),
     ];
 
-    for (cmd, args) in &commands {
-        let output = Command::new(*cmd).args(args).output();
-
-        if output.is_ok() {
-            match *cmd {
-                "apt" => return Ok(PackageManager::Apt),
-                "yum" => return Ok(PackageManager::Yum),
-                "apk" => return Ok(PackageManager::Apk),
-                "yay" => return Ok(PackageManager::Yay),
-                "pacman" => return Ok(PackageManager::Pacman),
-                "cargo" => return Ok(PackageManager::Cargo),
-                "brew" => return Ok(PackageManager::Homebrew),
-                "go" => return Ok(PackageManager::Go),
-                "uv" => return Ok(PackageManager::Uv),
-                _ => {}
-            }
+    for (manager, cmd, args) in commands {
+        if Command::new(cmd)
+            .args(args)
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            return Ok(manager);
         }
     }
 
@@ -201,6 +236,8 @@ mod tests {
             (PackageManager::Apk, "apk"),
             (PackageManager::Yay, "yay"),
             (PackageManager::Pacman, "pacman"),
+            (PackageManager::Opkg, "opkg"),
+            (PackageManager::Synopkg, "synopkg"),
             (PackageManager::Cargo, "cargo"),
             (PackageManager::Homebrew, "homebrew"),
             (PackageManager::Pip, "pip"),
@@ -260,6 +297,14 @@ mod tests {
             PackageManager::from_str("npm").unwrap(),
             PackageManager::Npm
         );
+        assert_eq!(
+            PackageManager::from_str("opkg").unwrap(),
+            PackageManager::Opkg
+        );
+        assert_eq!(
+            PackageManager::from_str("synopkg").unwrap(),
+            PackageManager::Synopkg
+        );
         assert_eq!(PackageManager::from_str("go").unwrap(), PackageManager::Go);
         assert_eq!(PackageManager::from_str("uv").unwrap(), PackageManager::Uv);
         assert!(PackageManager::from_str("invalid").is_err());
@@ -292,6 +337,14 @@ mod tests {
             PackageManager::Homebrew.install_command(),
             vec!["brew", "install"]
         );
+        assert_eq!(
+            PackageManager::Opkg.install_command(),
+            vec![PackageManager::Opkg.binary(), "install"]
+        );
+        assert_eq!(
+            PackageManager::Synopkg.install_command(),
+            vec![PackageManager::Synopkg.binary(), "install_from_server"]
+        );
         let pip_cmd = PackageManager::Pip.install_command();
         assert!(pip_cmd[0] == "pip3" || pip_cmd[0] == "pip");
         assert_eq!(pip_cmd[1], "install");
@@ -311,6 +364,8 @@ mod tests {
         assert!(PackageManager::Apt.requires_sudo());
         assert!(PackageManager::Yum.requires_sudo());
         assert!(PackageManager::Pacman.requires_sudo());
+        assert!(PackageManager::Opkg.requires_sudo());
+        assert!(PackageManager::Synopkg.requires_sudo());
         assert!(!PackageManager::Apk.requires_sudo());
         assert!(!PackageManager::Yay.requires_sudo());
         assert!(!PackageManager::Cargo.requires_sudo());

@@ -25,6 +25,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     needs: pre-commit
+    strategy:
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - x86_64-unknown-linux-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,10 +39,12 @@ jobs:
         with:
           cache-on-failure: true
           cache-all-crates: true
+          key: ${{ matrix.target }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
+          targets: ${{ matrix.target }}
       - name: Build
-        run: cargo build --verbose
+        run: cargo build --verbose --locked --target "${{ matrix.target }}"
       - name: Run tests
-        run: cargo test --verbose
+        run: cargo test --verbose --locked --target "${{ matrix.target }}"

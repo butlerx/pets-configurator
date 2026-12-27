@@ -46,6 +46,9 @@ impl Package {
             self.name,
             self.package_manager
         );
+        if self.package_manager.is_dsm_manager() {
+            return self.dsm_is_valid();
+        }
         if matches!(
             self.package_manager,
             PackageManager::Go | PackageManager::Uv
@@ -66,7 +69,10 @@ impl Package {
                 (cmd, vec!["show", &self.name])
             }
             PackageManager::Npm => ("npm", vec!["view", &self.name, "name"]),
-            PackageManager::Go | PackageManager::Uv => unreachable!(),
+            PackageManager::Go
+            | PackageManager::Uv
+            | PackageManager::Opkg
+            | PackageManager::Synopkg => unreachable!(),
         };
 
         let stdout = match Command::new(cmd_config.0).args(cmd_config.1).output() {
@@ -125,7 +131,10 @@ impl Package {
             | PackageManager::Homebrew
             | PackageManager::Pip
             | PackageManager::Npm => Err(self.not_found()),
-            PackageManager::Go | PackageManager::Uv => unreachable!(),
+            PackageManager::Go
+            | PackageManager::Uv
+            | PackageManager::Opkg
+            | PackageManager::Synopkg => unreachable!(),
         }
     }
 
@@ -242,6 +251,16 @@ impl Package {
                 Ok(output) => Ok(output.status.success()),
                 Err(_) => Err(ActionError::NoPackageManager),
             },
+            PackageManager::Opkg => {
+                let output = self.dsm_query(&["status", &self.name])?;
+                Ok(opkg_record_matches(&output, &self.name, true))
+            }
+            PackageManager::Synopkg => {
+                // A stopped package is still installed; status exit codes vary
+                // between DSM versions, so use the installed-ID listing.
+                let output = self.dsm_query(&["list", "--name"])?;
+                Ok(output.lines().any(|line| line.trim() == self.name))
+            }
             PackageManager::Go => self.go_is_installed(),
             PackageManager::Uv => self.uv_is_installed(),
             PackageManager::Npm => match Command::new("npm")
@@ -252,6 +271,39 @@ impl Package {
                 Err(_) => Err(ActionError::NoPackageManager),
             },
         }
+    }
+
+    fn dsm_is_valid(&self) -> Result<(), ActionError> {
+        if !valid_dsm_package_name(&self.name) {
+            return Err(self.not_found());
+        }
+        // synopkg has no stable read-only remote-catalogue contract.
+        // Resolve native IDs through install_from_server when missing.
+        if self.package_manager == PackageManager::Synopkg {
+            return Ok(());
+        }
+        let output = self.dsm_query(&["info", &self.name])?;
+        if opkg_record_matches(&output, &self.name, false) {
+            Ok(())
+        } else {
+            Err(self.not_found())
+        }
+    }
+
+    fn dsm_query(&self, args: &[&str]) -> Result<String, ActionError> {
+        let binary = self.package_manager.binary();
+        let output = Command::new(binary)
+            .args(args)
+            .output()
+            .map_err(|_| ActionError::NoPackageManager)?;
+        if !output.status.success() {
+            return Err(ActionError::ExecError(
+                binary.to_string(),
+                output.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&output.stderr).to_string(),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     fn uv_is_installed(&self) -> Result<bool, ActionError> {
@@ -297,6 +349,32 @@ impl Package {
         Ok(output.status.success()
             && go_build_matches(&String::from_utf8_lossy(&output.stdout), &self.name))
     }
+}
+
+fn valid_dsm_package_name(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'+' | b'.'))
+}
+
+fn opkg_record_matches(output: &str, name: &str, require_installed: bool) -> bool {
+    output.split("\n\n").any(|record| {
+        let mut package = None;
+        let mut installed = false;
+        for line in record.lines() {
+            if let Some((key, value)) = line.split_once(':') {
+                match key {
+                    "Package" => package = Some(value.trim()),
+                    "Status" => installed = value.split_whitespace().last() == Some("installed"),
+                    _ => {}
+                }
+            }
+        }
+        package == Some(name) && (!require_installed || installed)
+    })
 }
 
 fn go_package_spec(spec: &str) -> (&str, &str) {
@@ -413,6 +491,64 @@ mod tests {
             assert_eq!(pkg.package_manager, manager);
             assert_eq!(pkg.name, spec);
         }
+    }
+
+    #[test]
+    fn dsm_package_names_are_exact_ids_not_options_or_patterns() {
+        for name in [
+            "Git",
+            "ContainerManager",
+            "git",
+            "libstdc++",
+            "python3.12",
+            "my_pkg",
+        ] {
+            assert!(valid_dsm_package_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "-force",
+            "git*",
+            "git?",
+            "git curl",
+            "Git;id",
+            "/tmp/pkg.spk",
+        ] {
+            assert!(!valid_dsm_package_name(name), "{name}");
+        }
+        for manager in [PackageManager::Opkg, PackageManager::Synopkg] {
+            let package = Package::new(&format!("{manager}:Git"), PackageManager::Apt);
+            assert_eq!(package.name, "Git");
+            assert_eq!(package.package_manager, manager);
+        }
+    }
+
+    #[test]
+    fn opkg_requires_exact_package_and_fully_installed_status() {
+        let output = "Package: git-http\nStatus: install ok installed\n\nPackage: git\nStatus: install user installed\n\n";
+        assert!(opkg_record_matches(output, "git", true));
+        assert!(!opkg_record_matches(output, "gi", true));
+        assert!(!opkg_record_matches("", "git", false));
+        for status in [
+            "not-installed",
+            "unpacked",
+            "config-files",
+            "half-installed",
+        ] {
+            let output = format!("Package: git\nStatus: install ok {status}\n");
+            assert!(opkg_record_matches(&output, "git", false));
+            assert!(!opkg_record_matches(&output, "git", true));
+        }
+        assert!(opkg_record_matches(
+            "Package: git\nVersion: 1\n",
+            "git",
+            false
+        ));
+        assert!(!opkg_record_matches(
+            "Package: git\nVersion: 1\n",
+            "git",
+            true
+        ));
     }
 
     #[test]

@@ -47,41 +47,47 @@ pub fn check_global_constraints(files: &[PetsFile]) -> Result<(), DuplicateDefin
     Ok(())
 }
 
-pub fn plan_actions(files: Vec<PetsFile>) -> Vec<actions::Action> {
+pub fn plan_actions(files: Vec<PetsFile>) -> Result<Vec<actions::Action>, actions::ActionError> {
     // Check validation errors in individual files. At this stage, the
     // command in the "pre" validation directive may not be installed yet.
     // An error in one file means we're gonna skip it but proceed with the rest.
+    // DSM queries can fail because of permissions or missing Entware. Do not
+    // silently skip those files and report success, or assume a query failure
+    // means a package needs reinstalling.
+    for pkg in files.iter().flat_map(PetsFile::packages) {
+        if pkg.package_manager.is_dsm_manager() {
+            pkg.is_valid()?;
+        }
+    }
     let good_pets = files
         .into_iter()
         .filter(PetsFile::is_valid)
         .collect::<Vec<_>>();
 
     // Determines a list of packages that need to be installed.
-    let pkgs = good_pets
-        .iter()
-        .flat_map(|trigger| {
-            trigger
-                .packages()
-                .iter()
-                .filter(|pkg| match pkg.is_installed() {
-                    Ok(b) => !b,
-                    Err(e) => {
-                        matches!(pkg.package_manager, PackageManager::Go | PackageManager::Uv)
-                            || !matches!(e, actions::ActionError::NoPackageManager)
-                    }
-                })
-                .map(std::clone::Clone::clone)
-        })
-        .collect::<HashSet<Package>>();
+    let mut pkgs = HashSet::new();
+    for pkg in good_pets.iter().flat_map(PetsFile::packages) {
+        let needs_install = match pkg.is_installed() {
+            Ok(installed) => !installed,
+            Err(error) if pkg.package_manager.is_dsm_manager() => return Err(error),
+            Err(error) => {
+                matches!(pkg.package_manager, PackageManager::Go | PackageManager::Uv)
+                    || !matches!(error, actions::ActionError::NoPackageManager)
+            }
+        };
+        if needs_install {
+            pkgs.insert(pkg.clone());
+        }
+    }
 
     // Generate the list of actions to perform.
     let trigger_actions = good_pets
         .iter()
         .flat_map(Into::<Vec<actions::Action>>::into);
-    plan_package_installations(pkgs)
+    Ok(plan_package_installations(pkgs)
         .into_iter()
         .chain(trigger_actions)
-        .collect()
+        .collect())
 }
 
 fn plan_package_installations(pkgs: HashSet<Package>) -> Vec<actions::Action> {
@@ -100,9 +106,12 @@ fn plan_package_installations(pkgs: HashSet<Package>) -> Vec<actions::Action> {
     packages
         .into_iter()
         .flat_map(|(manager, packages)| {
-            // uv accepts one tool per install; versioned Go commands cannot batch
-            // packages from different modules or at different versions.
-            let batches = if matches!(manager, PackageManager::Go | PackageManager::Uv) {
+            // synopkg and uv accept one package per install; versioned Go
+            // commands cannot batch packages from different modules or versions.
+            let batches = if matches!(
+                manager,
+                PackageManager::Go | PackageManager::Uv | PackageManager::Synopkg
+            ) {
                 packages.into_iter().map(|package| vec![package]).collect()
             } else {
                 vec![packages]
@@ -171,6 +180,41 @@ mod tests {
             );
         }
         assert!(commands.iter().all(|command| !command.contains("sudo")));
+    }
+
+    #[test]
+    fn synopkg_installs_one_id_at_a_time_with_sudo() {
+        let packages = ["synopkg:Git", "synopkg:ContainerManager", "synopkg:Git"]
+            .into_iter()
+            .map(|spec| Package::new(spec, PackageManager::Opkg))
+            .collect();
+        let actions = plan_package_installations(packages);
+        assert_eq!(actions.len(), 2);
+        for name in ["Git", "ContainerManager"] {
+            let command = format!(
+                "sudo {} install_from_server {name}",
+                PackageManager::Synopkg.binary()
+            );
+            assert!(
+                actions
+                    .iter()
+                    .any(|action| action.to_string().ends_with(&command))
+            );
+        }
+    }
+
+    #[test]
+    fn opkg_batches_packages_with_sudo() {
+        let packages = ["opkg:git", "opkg:curl"]
+            .into_iter()
+            .map(|spec| Package::new(spec, PackageManager::Synopkg))
+            .collect();
+        let actions = plan_package_installations(packages);
+        assert_eq!(actions.len(), 1);
+        let command = actions[0].to_string();
+        assert!(command.contains(&format!("sudo {} install", PackageManager::Opkg.binary())));
+        assert!(command.contains("git"));
+        assert!(command.contains("curl"));
     }
 
     #[test]
