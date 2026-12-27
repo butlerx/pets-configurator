@@ -86,7 +86,7 @@ then extract it with `tar -xzf <archive>`. Older releases may not have binaries.
 From a checkout of this repository, with [mise](https://mise.jdx.dev/) installed:
 
 ```sh
-mise install rust zig cargo:cargo-zigbuild
+mise install rust zig cargo:cargo-binstall cargo:cargo-zigbuild
 mise run --skip-tools release:build x86_64-unknown-linux-musl
 mise run --skip-tools release:package x86_64-unknown-linux-musl
 ```
