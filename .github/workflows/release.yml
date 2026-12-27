@@ -14,9 +14,8 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      # v5.0.2; the full SHA-pinned action reference cannot be wrapped.
       # yamllint disable-line rule:line-length
-      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         id: release
         # A PR opened with GITHUB_TOKEN starts no workflows, so CI would never
         # run on the release PR. A PAT's PR triggers CI like anyone else's.
@@ -53,8 +52,7 @@ jobs:
         with:
           ref: ${{ needs.release-please.outputs.tag_name }}
           persist-credentials: false
-      # v3
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
         with:
           version: 2026.12.18
           install_args: rust zig cargo:cargo-zigbuild
@@ -78,17 +76,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # stable
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+      # yamllint disable-line rule:line-length
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
         with:
           toolchain: stable
       - run: cargo test --locked
       - run: cargo package --locked
       - name: Authenticate with crates.io
         id: crates_io_auth
-        # v1.0.6; the full SHA-pinned action reference cannot be wrapped.
         # yamllint disable-line rule:line-length
-        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates_io_auth.outputs.token }}
