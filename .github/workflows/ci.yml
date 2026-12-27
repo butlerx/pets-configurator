@@ -23,33 +23,47 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
       - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
-  build-targets:
+  matrix:
     runs-on: ubuntu-latest
-    needs: pre-commit
-    strategy:
-      matrix:
-        target:
-          - x86_64-unknown-linux-gnu
-          - x86_64-unknown-linux-musl
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Read build matrix
+        id: matrix
+        run: .mise/tasks/release/matrix
+  build-targets:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    needs:
+      - pre-commit
+      - matrix
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.matrix) }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        with:
+          version: 2026.12.18
+          install_args: rust zig cargo:cargo-zigbuild
       - name: Cache Dependencies
         uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           cache-on-failure: true
           cache-all-crates: true
           key: ${{ matrix.target }}
-      # yamllint disable-line rule:line-length
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
-      - name: Build
-        run: cargo build --verbose --locked --target "${{ matrix.target }}"
-      - name: Run tests
-        run: cargo test --verbose --locked --target "${{ matrix.target }}"
+      - name: Build release binary
+        run: mise run --skip-tools release:build "$TARGET"
+      - name: Run native Linux tests
+        if: matrix.run_tests
+        run: mise exec rust -- cargo test --locked --target "$TARGET"
   # Keep the required status-check name stable when matrix targets change.
   build:
     name: build
