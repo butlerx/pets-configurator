@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 
+APPROVED_RUNNERS = frozenset({"ubuntu-latest", "macos-latest"})
+
 matrix_file = Path(__file__).resolve().parents[3] / ".github/build-matrix.json"
 matrix = json.loads(matrix_file.read_text())
 entries = matrix.get("include") if isinstance(matrix, dict) else None
@@ -15,11 +17,14 @@ if not all(
     and isinstance(entry.get("target"), str)
     and bool(entry["target"])
     and isinstance(entry.get("os"), str)
-    and bool(entry["os"])
+    and entry["os"] in APPROVED_RUNNERS
     and isinstance(entry.get("run_tests"), bool)
     for entry in entries
 ):
-    raise SystemExit("Each matrix entry requires target, os and boolean run_tests")
+    raise SystemExit(
+        "Each matrix entry requires target, an approved hosted os "
+        "(ubuntu-latest or macos-latest), and boolean run_tests"
+    )
 if len({entry["target"] for entry in entries}) != len(entries):
     raise SystemExit("Build matrix targets must be unique")
 

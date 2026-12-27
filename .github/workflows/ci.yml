@@ -36,7 +36,10 @@ jobs:
         run: .mise/tasks/release/matrix
   build-targets:
     name: Build ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
+    # Never forward a PR-controlled runner label directly to runs-on.
+    runs-on: >-
+      ${{ matrix.os == 'macos-latest' && 'macos-latest' ||
+      'ubuntu-latest' }}
     needs:
       - pre-commit
       - matrix
