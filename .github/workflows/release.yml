@@ -14,7 +14,9 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+      # v5.0.2; the full SHA-pinned action reference cannot be wrapped.
+      # yamllint disable-line rule:line-length
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a
         id: release
         # A PR opened with GITHUB_TOKEN starts no workflows, so CI would never
         # run on the release PR. A PAT's PR triggers CI like anyone else's.
@@ -84,7 +86,9 @@ jobs:
       - run: cargo package --locked
       - name: Authenticate with crates.io
         id: crates_io_auth
-        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        # v1.0.6; the full SHA-pinned action reference cannot be wrapped.
+        # yamllint disable-line rule:line-length
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates_io_auth.outputs.token }}
