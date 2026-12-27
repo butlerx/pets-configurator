@@ -1,5 +1,7 @@
 [tools]
 rust                   = { version = "stable", profile = "default", components = "rust-analyzer" }
+zig                    = "0.14.1"
+"cargo:cargo-zigbuild" = "0.25.1"
 prek                   = "latest"
 tombi                  = "1.11.2"
 zizmor                 = "latest"

@@ -17,14 +17,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # yamllint disable-line rule:line-length
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
           components: clippy, rustfmt
       - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
-  build:
+  build-targets:
     runs-on: ubuntu-latest
     needs: pre-commit
+    strategy:
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - x86_64-unknown-linux-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,10 +40,24 @@ jobs:
         with:
           cache-on-failure: true
           cache-all-crates: true
+          key: ${{ matrix.target }}
+      # yamllint disable-line rule:line-length
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
+          targets: ${{ matrix.target }}
       - name: Build
-        run: cargo build --verbose
+        run: cargo build --verbose --locked --target "${{ matrix.target }}"
       - name: Run tests
-        run: cargo test --verbose
+        run: cargo test --verbose --locked --target "${{ matrix.target }}"
+  # Keep the required status-check name stable when matrix targets change.
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    needs: build-targets
+    if: always()
+    steps:
+      - name: Require all target builds to succeed
+        env:
+          BUILD_RESULT: ${{ needs.build-targets.result }}
+        run: test "$BUILD_RESULT" = success

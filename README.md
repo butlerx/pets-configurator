@@ -62,6 +62,51 @@ Apply:
 pets
 ```
 
+## Prebuilt binaries
+
+New [GitHub releases](https://github.com/butlerx/pets-configurator/releases) attach
+`pets-<target>.tar.gz` archives containing the `pets` executable, with matching
+`.tar.gz.sha256` checksums:
+
+| Target                         | Platform                                      |
+| ------------------------------ | --------------------------------------------- |
+| `x86_64-unknown-linux-gnu`      | Intel/AMD Linux, glibc 2.17+                   |
+| `aarch64-unknown-linux-gnu`     | ARM64 Linux, glibc 2.17+                       |
+| `x86_64-unknown-linux-musl`     | Static Intel/AMD Linux; Alpine and DSM         |
+| `aarch64-unknown-linux-musl`    | Static ARM64 Linux; Alpine                    |
+| `x86_64-apple-darwin`           | Intel macOS 11+                               |
+| `aarch64-apple-darwin`          | Apple Silicon macOS 11+                       |
+
+Download the archive and checksum for your machine, verify the checksum with
+`sha256sum -c <archive>.sha256` (or `shasum -a 256 -c <archive>.sha256` on macOS),
+then extract it with `tar -xzf <archive>`. Older releases may not have binaries.
+
+### Building release assets locally
+
+From a checkout of this repository, with [mise](https://mise.jdx.dev/) installed:
+
+```sh
+mise install rust zig cargo:cargo-zigbuild
+mise run --skip-tools release:build x86_64-unknown-linux-musl
+mise run --skip-tools release:package x86_64-unknown-linux-musl
+```
+
+These executable task files live in `.mise/tasks/release/` and are the same
+commands used by the GitHub release workflow. The build task uses `cargo zigbuild`
+with pinned Zig and cargo-zigbuild versions. GNU targets explicitly select glibc
+2.17; macOS targets use the Apple SDK and default to macOS 11. Build macOS targets
+on macOS, or supply `SDKROOT` pointing to an existing macOS SDK when cross-building.
+Cross-compiled binaries are not executed on an incompatible build host.
+
+To upload the generated archive and checksum to an **existing** release, after
+authenticating GitHub CLI:
+
+```sh
+GH_REPO=butlerx/pets-configurator mise run --skip-tools release:upload vX.Y.Z x86_64-unknown-linux-musl
+```
+
+Uploads replace assets of the same name, making a failed release job rerunnable.
+
 ## Usage
 
 ```
@@ -131,6 +176,7 @@ See [sample_pet](./sample_pet) for example configurations.
 | RHEL / Fedora   | yum                     |
 | Alpine          | apk                     |
 | Arch Linux      | pacman, yay             |
+| Synology DSM 7  | Entware opkg, synopkg    |
 | macOS           | Homebrew                |
 | Cross-platform  | Cargo, pip, npm, Go, uv  |
 
@@ -174,24 +220,34 @@ while other valid configuration files continue to be processed.
 | `package`  | Package to install before deploying. Can be specified multiple times. Prefix with a package manager to override the default: `cargo:exa`, `yay:i3lock-color`, `npm:prettier`. npm packages are installed globally and may use scoped names or exact versions. |
 | `pre`      | Validation command. Must exit 0 for the file to be deployed. The source file path is appended as an argument.                                                                                                                                                 |
 | `post`     | Command to run after the file is deployed (e.g. restart a service).                                                                                                                                                                                           |
-| `when`     | Conditional directive. File is only applied when all conditions match. Supports `hostname:<name>` and `os:linux` / `os:macos`. Can be specified multiple times (AND logic).                                                                                   |
+| `when`     | Conditional directive. File is only applied when all conditions match. Supports `hostname:<name>` and `os:linux` / `os:macos` / `os:synology` (`os:dsm`). Can be specified multiple times (AND logic).                                                                                   |
 
-### Cross-platform package managers
+### Package managers
 
-Language-ecosystem package managers can be used on both Linux and macOS,
-independently of the default system package manager:
+Package prefixes override the detected system package manager. Language-ecosystem
+managers work on both Linux and macOS, independently of the system manager:
 
-| Prefix   | Install command            | Packages                  |
-| -------- | -------------------------- | ------------------------- |
-| `cargo:` | `cargo install`            | Rust CLI tools            |
-| `pip:`   | `pip install`              | Python packages           |
-| `npm:`   | `npm install --global`     | Global Node.js packages   |
-| `go:`    | `go install`               | Go command packages       |
-| `uv:`    | `uv tool install`          | Isolated Python CLI tools |
+| Prefix      | Install command               | Packages                  |
+| ----------- | ----------------------------- | ------------------------- |
+| `apt:`      | `apt-get -y install`          | Debian / Ubuntu           |
+| `yum:`      | `yum -y install`              | RHEL / Fedora             |
+| `apk:`      | `apk add`                     | Alpine                    |
+| `pacman:`   | `pacman -S --noconfirm`       | Arch Linux                |
+| `yay:`      | `yay -S --noconfirm`          | Arch Linux / AUR          |
+| `homebrew:` | `brew install`                | macOS (also `brew:`)      |
+| `opkg:`     | `opkg install`                | Entware utilities         |
+| `synopkg:`  | `synopkg install_from_server` | Native DSM packages       |
+| `cargo:`    | `cargo install`               | Rust CLI tools            |
+| `pip:`      | `pip install`                 | Python packages           |
+| `npm:`      | `npm install --global`        | Global Node.js packages   |
+| `go:`       | `go install`                  | Go command packages       |
+| `uv:`       | `uv tool install`             | Isolated Python CLI tools |
 
 For example:
 
 ```text
+# pets: package=opkg:curl
+# pets: package=synopkg:Git
 # pets: package=cargo:bat
 # pets: package=pip:pynvim
 # pets: package=npm:prettier
@@ -200,6 +256,15 @@ For example:
 # pets: package=uv:ruff
 # pets: package=uv:llm==0.23
 ```
+
+`opkg:` requires an existing Entware installation and locally refreshed package
+metadata (`sudo /opt/bin/opkg update`). `synopkg:` uses case-sensitive internal
+package IDs and sources configured in Package Center, not local `.spk` files.
+Both installers require root; opkg queries may also require root. Failed queries
+halt planning rather than trigger reinstallations. Installed packages, including
+stopped DSM packages, are left alone. Pets does not bootstrap these managers or
+refresh their feeds. DSM may regenerate Control Panel or Package Center settings;
+avoid overwriting those generated files blindly.
 
 Pets runs `go install <package>@<version>` (defaulting to `@latest` when omitted)
 and `uv tool install <package>`, one tool at a time, without sudo. Go tools are
@@ -210,7 +275,8 @@ once installed. `@latest` means install if missing, not upgrade on every sync.
 Remote resolution and build errors are reported by the installers, not by a
 separate package lookup during planning.
 
-Package-manager executables must be on `PATH`. Native `package` directives can
+Package-manager executables must be on `PATH`. Pets also checks the standard
+paths `/opt/bin/opkg` and `/usr/syno/bin/synopkg`. Native `package` directives can
 provision the Go and uv toolchains before their tools are installed in the same
 run. Ensure tool installation directories are on your shell's `PATH`. To put
 Go tools in the same user-local directory as uv:
@@ -344,6 +410,10 @@ Supported conditions:
 | `hostname:<name>` | `when=hostname:myserver` | System hostname matches exactly             |
 | `os:linux`        | `when=os:linux`          | Running on Linux                            |
 | `os:macos`        | `when=os:macos`          | Running on macOS (also accepts `os:darwin`) |
+| `os:synology`     | `when=os:synology`       | Running on DSM (also accepts `os:dsm`)     |
+
+DSM also matches `os:linux`; `os:synology` requires the DSM system paths
+`/etc.defaults/synoinfo.conf` and `/usr/syno` to be present.
 
 ### Backups
 

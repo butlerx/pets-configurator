@@ -35,16 +35,26 @@ impl Condition {
                 .ok()
                 .and_then(|host| host.into_string().ok())
                 .is_some_and(|host| host == *expected),
-            Self::Os(expected) => {
-                normalize_os_name(std::env::consts::OS).is_some_and(|actual| actual == expected)
-            }
+            Self::Os(expected) => os_matches(
+                expected,
+                std::env::consts::OS,
+                std::path::Path::new("/etc.defaults/synoinfo.conf").is_file()
+                    && std::path::Path::new("/usr/syno").is_dir(),
+            ),
         }
     }
+}
+
+fn os_matches(expected: &str, actual: &str, synology: bool) -> bool {
+    normalize_os_name(actual).is_some_and(|actual| {
+        actual == expected || (expected == "synology" && actual == "linux" && synology)
+    })
 }
 
 fn normalize_os_name(value: &str) -> Option<&'static str> {
     match value.to_ascii_lowercase().as_str() {
         "linux" => Some("linux"),
+        "synology" | "dsm" => Some("synology"),
         "macos" | "darwin" => Some("macos"),
         _ => None,
     }
@@ -68,6 +78,21 @@ mod tests {
             Condition::parse("os:linux").unwrap(),
             Condition::Os("linux".to_string())
         );
+    }
+
+    #[test]
+    fn synology_conditions_match_dsm_without_excluding_linux() {
+        for value in ["os:synology", "os:dsm", "OS:DSM"] {
+            assert_eq!(
+                Condition::parse(value).unwrap(),
+                Condition::Os("synology".to_string())
+            );
+        }
+        assert!(os_matches("synology", "linux", true));
+        assert!(os_matches("linux", "linux", true));
+        assert!(!os_matches("synology", "linux", false));
+        assert!(!os_matches("synology", "macos", true));
+        assert!(!os_matches("macos", "linux", true));
     }
 
     #[test]

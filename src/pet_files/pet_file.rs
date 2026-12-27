@@ -168,15 +168,16 @@ impl PetsFile {
 
     /// validates assumptions that must hold for the individual configuration files.
     /// Ignore `PathErrors` for now. Get a list of valid files.
-    pub fn is_valid(&self) -> bool {
+    pub fn is_valid(&self) -> Result<bool, ActionError> {
         log::debug!("validating {}", self.source);
         // Check if the specified package(s) exists
         for pkg in &self.pkgs {
             match pkg.is_valid() {
+                Err(err) if pkg.package_manager.is_dsm_manager() => return Err(err),
                 Ok(()) | Err(ActionError::NoPackageManager) => {}
                 Err(err) => {
                     log::error!("Invalid configuration file, {err}");
-                    return false;
+                    return Ok(false);
                 }
             }
         }
@@ -184,10 +185,10 @@ impl PetsFile {
         // Check pre-update validation command if the file has changed.
         if self.dest.needs_copy(&self.source).is_some() && !self.run_pre(true) {
             log::error!("pre-update validation failed for {}", self.source);
-            false
+            Ok(false)
         } else {
             log::debug!("{} is a valid configuration file", self.source);
-            true
+            Ok(true)
         }
     }
 
@@ -686,7 +687,7 @@ mod tests {
         assert_eq!(parsed.destination(), dest.to_string_lossy());
         assert_eq!(parsed.packages().len(), 0);
         assert!(parsed.matches_conditions());
-        assert!(parsed.is_valid());
+        assert!(parsed.is_valid().unwrap());
     }
 
     #[test]
