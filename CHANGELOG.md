@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.4](https://github.com/butlerx/pets-configurator/compare/v0.7.3...v0.7.4) (2026-12-28)
+
+
+### Features
+
+* support Synology DSM and publish cross-platform binaries ([#81](https://github.com/butlerx/pets-configurator/issues/81)) ([24134d7](https://github.com/butlerx/pets-configurator/commit/24134d7617df04ddd1a4963fe2fb242281b25bfa))
+
 ## [0.7.3](https://github.com/butlerx/pets-configurator/compare/v0.7.2...v0.7.3) (2026-12-24)
 
 
