@@ -86,14 +86,15 @@ then extract it with `tar -xzf <archive>`. Older releases may not have binaries.
 From a checkout of this repository, with [mise](https://mise.jdx.dev/) installed:
 
 ```sh
-mise install rust zig cargo:cargo-zigbuild
+mise install rust zig cargo:cargo-binstall cargo:cargo-zigbuild
 mise run --skip-tools release:build x86_64-unknown-linux-musl
 mise run --skip-tools release:package x86_64-unknown-linux-musl
 ```
 
-These executable task files live in `.mise/tasks/release/` and are the same
-commands used by the GitHub release workflow. The build task uses `cargo zigbuild`
-with pinned Zig and cargo-zigbuild versions. GNU targets explicitly select glibc
+These executable task files live in `.mise/tasks/release/` and are used by both
+CI and GitHub releases. Both workflows read their targets from
+`.github/build-matrix.json`. The build task uses `cargo zigbuild` with pinned Zig
+and cargo-zigbuild versions. GNU targets explicitly select glibc
 2.17; macOS targets use the Apple SDK and default to macOS 11. Build macOS targets
 on macOS, or supply `SDKROOT` pointing to an existing macOS SDK when cross-building.
 Cross-compiled binaries are not executed on an incompatible build host.
